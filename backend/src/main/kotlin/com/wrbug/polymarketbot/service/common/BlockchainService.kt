@@ -459,25 +459,32 @@ class BlockchainService(
      * 通过 Polymarket Data API 查询
      * 文档: https://docs.polymarket.com/api-reference/core/get-current-positions-for-a-user
      */
-    suspend fun getPositions(proxyWalletAddress: String, sortBy: String? = "CURRENT"): Result<List<PositionResponse>> {
+    suspend fun getPositions(proxyWalletAddress: String, sortBy: String? = null): Result<List<PositionResponse>> {
         return try {
-            // 使用代理钱包地址查询仓位
-            // sortBy=CURRENT 表示只返回当前仓位
-            val response = dataApi.getPositions(
-                user = proxyWalletAddress,
-                limit = 500,  // 最大限制
-                offset = 0,
-                sortBy = sortBy
-            )
-            
-            if (response.isSuccessful && response.body() != null) {
-                val positions = response.body()!!.data
-                Result.success(positions)
-            } else {
-                val errorMsg = "Data API 请求失败: ${response.code()} ${response.message()}"
-                logger.error(errorMsg)
-                Result.failure(Exception(errorMsg))
-            }
+            // Data API v2 不支持 offset 和 sortBy=CURRENT，仅使用 cursor 分页
+            val validSortBy = sortBy?.takeIf { !it.equals("CURRENT", ignoreCase = true) }
+            val allPositions = mutableListOf<PositionResponse>()
+            var cursor: String? = null
+            do {
+                val response = dataApi.getPositions(
+                    user = proxyWalletAddress,
+                    limit = 500,
+                    cursor = cursor,
+                    sortBy = validSortBy
+                )
+
+                if (response.isSuccessful && response.body() != null) {
+                    val body = response.body()!!
+                    allPositions.addAll(body.data)
+                    cursor = if (body.pagination?.hasMore == true) body.pagination.nextCursor else null
+                } else {
+                    val errorMsg = "Data API 请求失败: ${response.code()} ${response.message()}"
+                    logger.error(errorMsg)
+                    return Result.failure(Exception(errorMsg))
+                }
+            } while (!cursor.isNullOrBlank())
+
+            Result.success(allPositions)
         } catch (e: Exception) {
             logger.error("查询持仓信息失败: ${e.message}", e)
             Result.failure(e)

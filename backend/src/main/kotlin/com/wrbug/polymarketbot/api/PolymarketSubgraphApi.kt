@@ -52,7 +52,7 @@ interface PolymarketDataApi {
         @Query("redeemable") redeemable: Boolean? = null,
         @Query("mergeable") mergeable: Boolean? = null,
         @Query("limit") limit: Int? = null,
-        @Query("offset") offset: Int? = null,
+        @Query("cursor") cursor: String? = null,
         @Query("sortBy") sortBy: String? = null,
         @Query("sortDirection") sortDirection: String? = null,
         @Query("title") title: String? = null
