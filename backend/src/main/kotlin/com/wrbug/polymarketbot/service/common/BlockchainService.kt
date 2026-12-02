@@ -34,7 +34,8 @@ class BlockchainService(
     private val retrofitFactory: RetrofitFactory,
     private val relayClientService: RelayClientService,
     private val rpcNodeService: RpcNodeService,
-    private val gson: Gson
+    private val gson: Gson,
+    private val dataApiCircuitBreakerService: DataApiCircuitBreakerService
 ) {
     
     private val logger = LoggerFactory.getLogger(BlockchainService::class.java)
@@ -480,13 +481,16 @@ class BlockchainService(
                 } else {
                     val errorMsg = "Data API 请求失败: ${response.code()} ${response.message()}"
                     logger.error(errorMsg)
+                    dataApiCircuitBreakerService.recordFailure(errorMsg)
                     return Result.failure(Exception(errorMsg))
                 }
             } while (!cursor.isNullOrBlank())
 
+            dataApiCircuitBreakerService.recordSuccess()
             Result.success(allPositions)
         } catch (e: Exception) {
             logger.error("查询持仓信息失败: ${e.message}", e)
+            dataApiCircuitBreakerService.recordFailure(e.message)
             Result.failure(e)
         }
     }

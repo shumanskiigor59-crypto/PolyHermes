@@ -9,6 +9,7 @@ import com.wrbug.polymarketbot.util.toSafeBigDecimal
 import com.wrbug.polymarketbot.util.JsonUtils
 import com.wrbug.polymarketbot.util.DateUtils
 import org.slf4j.LoggerFactory
+import com.wrbug.polymarketbot.service.common.DataApiCircuitBreakerService
 import com.wrbug.polymarketbot.service.common.PolymarketClobService
 import com.wrbug.polymarketbot.service.accounts.AccountService
 import com.wrbug.polymarketbot.repository.CopyOrderTrackingRepository
@@ -23,7 +24,8 @@ class CopyTradingFilterService(
     private val clobService: PolymarketClobService,
     private val accountService: AccountService,
     private val copyOrderTrackingRepository: CopyOrderTrackingRepository,
-    private val jsonUtils: JsonUtils
+    private val jsonUtils: JsonUtils,
+    private val dataApiCircuitBreakerService: DataApiCircuitBreakerService
 ) {
     
     private val logger = LoggerFactory.getLogger(CopyTradingFilterService::class.java)
@@ -49,6 +51,11 @@ class CopyTradingFilterService(
         marketEndDate: Long? = null,  // 市场截止时间，用于市场截止时间检查
         outcomeIndex: Int? = null  // 方向索引（0, 1, 2, ...），用于按市场+方向检查仓位
     ): FilterResult {
+        // 0. Data API Kill-Switch 检查（熔断时立即阻止新买入，不影响卖出）
+        if (dataApiCircuitBreakerService.isTripped()) {
+            return FilterResult.maxPositionValueFailed("Kill-Switch: Data API unavailable (auto-paused)")
+        }
+
         // 1. 关键字过滤检查（如果配置了关键字过滤）
         if (copyTrading.keywordFilterMode != null && copyTrading.keywordFilterMode != "DISABLED") {
             val keywordCheck = checkKeywordFilter(copyTrading, marketTitle)
@@ -329,6 +336,10 @@ class CopyTradingFilterService(
             }
 
             val positions = positionsResult.getOrNull() ?: return FilterResult.maxPositionValueFailed("仓位信息为空")
+            if (positions.failedAccountIds.contains(copyTrading.accountId)) {
+                logger.warn("账户 Data API 仓位查询失败，跳过仓位检查(fail-closed): accountId=${copyTrading.accountId}, marketId=$marketId, outcomeIndex=$outcomeIndex")
+                return FilterResult.maxPositionValueFailed("账户仓位信息获取失败，无法进行仓位检查")
+            }
 
             // 过滤出当前账户且该市场的仓位
             val marketPositions = positions.currentPositions.filter {
@@ -337,9 +348,9 @@ class CopyTradingFilterService(
 
             // 检查最大仓位金额（如果配置了）
             if (copyTrading.maxPositionValue != null && outcomeIndex != null) {
-                // 按市场+方向（outcomeIndex）分别计算数据库成本价
-                val dbValue = copyOrderTrackingRepository.sumCurrentPositionValueByMarketAndOutcomeIndex(
-                    copyTrading.id!!, marketId, outcomeIndex
+                // Cross-Donor Cap: 按账户下所有活跃跟单配置 + 市场 + 方向计算数据库成本价
+                val dbValue = copyOrderTrackingRepository.sumCurrentPositionValueByAccountAndMarketAndOutcomeIndex(
+                    copyTrading.accountId, marketId, outcomeIndex
                 ) ?: BigDecimal.ZERO
 
                 // 外部持仓也需要按方向过滤，但由于外部持仓可能没有 outcomeIndex 信息，这里保守处理：
@@ -364,7 +375,7 @@ class CopyTradingFilterService(
                     val totalValueStr = totalValueAfterOrder.stripTrailingZeros().toPlainString()
                     val maxValueStr = copyTrading.maxPositionValue.stripTrailingZeros().toPlainString()
                     return FilterResult.maxPositionValueFailed(
-                        "超过最大仓位金额限制: 市场=$marketId, 方向=$outcomeIndex, 当前仓位(取最大值)=${currentValueStr} USDC (DB=${dbValueStr}, Ext=${extValueStr}), 跟单金额=${orderAmountStr} USDC, 总计=${totalValueStr} USDC > 最大限制=${maxValueStr} USDC"
+                        "超过最大仓位金额限制: 市场=$marketId, 方向=$outcomeIndex, 当前仓位(取最大值)=${currentValueStr} USDC (DB(all)=${dbValueStr}, Ext=${extValueStr}), 跟单金额=${orderAmountStr} USDC, 总计=${totalValueStr} USDC > 最大限制=${maxValueStr} USDC"
                     )
                 }
             }

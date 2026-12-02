@@ -82,6 +82,16 @@ interface CopyOrderTrackingRepository : JpaRepository<CopyOrderTracking, Long> {
     fun sumCurrentPositionValueByMarketAndOutcomeIndex(copyTradingId: Long, marketId: String, outcomeIndex: Int): BigDecimal?
 
     /**
+     * Cross-Donor Cap: 计算指定账户下所有已启用跟单配置在同一市场和方向下的当前持仓总价值 (成本价计算)
+     */
+    @Query(
+        "SELECT SUM(t.remainingQuantity * t.price) FROM CopyOrderTracking t " +
+            "WHERE t.copyTradingId IN (SELECT c.id FROM CopyTrading c WHERE c.accountId = :accountId AND c.enabled = true) " +
+            "AND t.marketId = :marketId AND t.outcomeIndex = :outcomeIndex AND t.remainingQuantity > 0"
+    )
+    fun sumCurrentPositionValueByAccountAndMarketAndOutcomeIndex(accountId: Long, marketId: String, outcomeIndex: Int): BigDecimal?
+
+    /**
      * 查询指定跟单配置下，创建时间超过指定时间点的未匹配订单（FIFO顺序）
      * 用于避免刚创建的订单被误判为已卖出
      *
