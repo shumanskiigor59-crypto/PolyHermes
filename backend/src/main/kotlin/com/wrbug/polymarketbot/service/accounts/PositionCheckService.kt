@@ -214,6 +214,12 @@ class PositionCheckService(
                     continue
                 }
                 
+                // Fail-closed: 如果该账户的 Data API 仓位查询失败，严禁判定为已卖出或移除待检查记录
+                if (positionListResponse.failedAccountIds.contains(pendingCheck.accountId)) {
+                    logger.warn("账户 Data API 仓位查询失败，跳过待检查仓位判定(fail-closed): accountId=${pendingCheck.accountId}, marketId=${pendingCheck.marketId}")
+                    continue
+                }
+
                 val positionKey = "${pendingCheck.accountId}_${pendingCheck.marketId}_${pendingCheck.outcomeIndex}"
                 val position = positionsByAccountAndMarket[positionKey]?.firstOrNull()
                 

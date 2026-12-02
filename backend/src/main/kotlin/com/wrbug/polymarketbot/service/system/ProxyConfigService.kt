@@ -199,9 +199,9 @@ class ProxyConfigService(
             
             val client = clientBuilder.build()
             
-            // 请求 Polymarket 健康检查接口
+            // 请求 Polymarket Data API v2 健康检查接口
             val request = Request.Builder()
-                .url("https://data-api.polymarket.com/")
+                .url("https://data-api.polymarket.com/v2/positions?user=0x1111111111111111111111111111111111111111&limit=1")
                 .get()
                 .build()
             
@@ -212,8 +212,8 @@ class ProxyConfigService(
             val responseBody = response.body?.string()
             
             if (response.isSuccessful && responseBody != null) {
-                // 检查响应内容是否为 {"data": "OK"}
-                if (responseBody.contains("\"data\"") && responseBody.contains("OK")) {
+                // 检查响应内容是否包含 Data API v2 的 "data" 字段
+                if (responseBody.contains("\"data\"")) {
                     logger.info("代理检查成功：host=${config.host}, port=${config.port}, responseTime=${responseTime}ms")
                     ProxyCheckResponse.create(
                         success = true,

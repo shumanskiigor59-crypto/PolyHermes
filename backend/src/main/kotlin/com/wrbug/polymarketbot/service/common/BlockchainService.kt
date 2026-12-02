@@ -471,7 +471,7 @@ class BlockchainService(
             )
             
             if (response.isSuccessful && response.body() != null) {
-                val positions = response.body()!!
+                val positions = response.body()!!.data
                 Result.success(positions)
             } else {
                 val errorMsg = "Data API 请求失败: ${response.code()} ${response.message()}"
@@ -620,13 +620,7 @@ class BlockchainService(
             )
             
             if (response.isSuccessful && response.body() != null) {
-                val values = response.body()!!
-                // 根据文档，返回的是数组，通常只有一个元素
-                val totalValue = if (values.isNotEmpty()) {
-                    values.first().value
-                } else {
-                    0.0
-                }
+                val totalValue = response.body()!!.data?.value ?: 0.0
                 Result.success(totalValue.toString())
             } else {
                 val errorMsg = "Data API 请求失败: ${response.code()} ${response.message()}"

@@ -223,7 +223,7 @@ class CryptoTailSettlementService(
                 logger.warn("加密价差策略结算拉取 activity 失败: triggerId=${trigger.id}, code=${response.code()}")
                 return null
             }
-            val activities = response.body()!!
+            val activities = response.body()!!.data
             // 只匹配 TRADE：返回里可能混有 REDEEM（outcomeIndex=999、price=0）等，需排除
             val match = activities.firstOrNull { a ->
                 a.type == "TRADE" &&

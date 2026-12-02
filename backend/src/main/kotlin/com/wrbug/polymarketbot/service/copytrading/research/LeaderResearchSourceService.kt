@@ -298,7 +298,7 @@ class LeaderResearchSourceService(
                 if (!response.isSuccessful || response.body() == null) {
                     throw IllegalStateException("Data API backfill failed: ${response.code()} ${response.message()}")
                 }
-                response.body().orEmpty().forEach { activity ->
+                response.body()?.data.orEmpty().forEach { activity ->
                     ingestionService.ingestUserActivity(activity, sourceType)
                 }
             } catch (e: Exception) {

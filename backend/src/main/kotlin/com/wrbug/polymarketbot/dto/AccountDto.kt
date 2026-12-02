@@ -193,7 +193,8 @@ data class AccountPositionDto(
  */
 data class PositionListResponse(
     val currentPositions: List<AccountPositionDto>,
-    val historyPositions: List<AccountPositionDto>
+    val historyPositions: List<AccountPositionDto>,
+    val failedAccountIds: List<Long> = emptyList()
 )
 
 /**

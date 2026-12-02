@@ -79,7 +79,7 @@ class BacktestDataService(
                     throw Exception("从 Data API 获取用户活动失败: code=${response.code()}, message=${response.message()}")
                 }
 
-                val activities = response.body()!!
+                val activities = response.body()!!.data
                 logger.info("本批获取 ${activities.size} 条活动（第 $attempt 次尝试）")
 
                 val trades = activities.mapNotNull { activity ->

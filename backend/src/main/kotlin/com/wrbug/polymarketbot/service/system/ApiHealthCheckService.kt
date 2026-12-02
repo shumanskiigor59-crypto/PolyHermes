@@ -132,7 +132,7 @@ class ApiHealthCheckService(
      * 检查 Polymarket Data API
      */
     private suspend fun checkDataApi(): ApiHealthCheckDto = withContext(Dispatchers.IO) {
-        val url = "${PolymarketConstants.DATA_API_BASE_URL}/"
+        val url = "${PolymarketConstants.DATA_API_BASE_URL}/v2/positions?user=0x1111111111111111111111111111111111111111&limit=1"
         checkApi("Polymarket Data API", url)
     }
 

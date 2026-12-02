@@ -1008,6 +1008,7 @@ class AccountService(
             val accounts = accountRepository.findAll()
             val currentPositions = mutableListOf<AccountPositionDto>()
             val historyPositions = mutableListOf<AccountPositionDto>()
+            val failedAccountIds = mutableListOf<Long>()
 
             // 遍历所有账户，查询每个账户的仓位
             accounts.forEach { account ->
@@ -1015,6 +1016,10 @@ class AccountService(
                     try {
                         // 查询所有仓位（不限制 sortBy，获取当前和历史仓位）
                         val positionsResult = blockchainService.getPositions(account.proxyAddress)
+                        if (positionsResult.isFailure) {
+                            account.id?.let { failedAccountIds.add(it) }
+                            logger.warn("获取账户仓位失败(fail-closed): accountId=${account.id}, error=${positionsResult.exceptionOrNull()?.message}")
+                        }
                         if (positionsResult.isSuccess) {
                             val positions = positionsResult.getOrNull() ?: emptyList()
                             // 遍历所有仓位，区分当前仓位和历史仓位
@@ -1083,7 +1088,8 @@ class AccountService(
             Result.success(
                 PositionListResponse(
                     currentPositions = currentPositions,
-                    historyPositions = historyPositions
+                    historyPositions = historyPositions,
+                    failedAccountIds = failedAccountIds
                 )
             )
         } catch (e: Exception) {
