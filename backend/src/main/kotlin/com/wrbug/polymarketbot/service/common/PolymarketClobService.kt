@@ -322,6 +322,10 @@ class PolymarketClobService(
         asset_id: String? = null,
         next_cursor: String? = null
     ): Result<List<OrderResponse>> {
+        // NEX (Dec 14): /data/orders 不再支持单独传 asset_id（必须同时传 market）
+        if (!asset_id.isNullOrBlank() && market.isNullOrBlank()) {
+            return Result.failure(IllegalArgumentException("查询 /data/orders 时若指定 asset_id 必须同时指定 market"))
+        }
         return try {
             val response = clobApi.getActiveOrders(
                 id = id,

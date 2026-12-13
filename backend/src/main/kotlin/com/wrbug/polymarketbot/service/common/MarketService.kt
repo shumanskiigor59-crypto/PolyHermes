@@ -31,6 +31,22 @@ class MarketService(
     private val marketCache: Cache<String, Market> = Caffeine.newBuilder()
         .maximumSize(200)  // 最多缓存 200 条记录
         .build()
+
+    // CLOB 市场元信息缓存（10 分钟过期）
+    private val marketVersionCache: Cache<String, String> = Caffeine.newBuilder()
+        .maximumSize(500)
+        .expireAfterWrite(10, java.util.concurrent.TimeUnit.MINUTES)
+        .build()
+
+    private val negRiskCache: Cache<String, Boolean> = Caffeine.newBuilder()
+        .maximumSize(500)
+        .expireAfterWrite(10, java.util.concurrent.TimeUnit.MINUTES)
+        .build()
+
+    private val tickSizeCache: Cache<String, String> = Caffeine.newBuilder()
+        .maximumSize(500)
+        .expireAfterWrite(10, java.util.concurrent.TimeUnit.MINUTES)
+        .build()
     
     /**
      * 根据市场ID获取市场信息
@@ -263,23 +279,120 @@ class MarketService(
     }
 
     /**
-     * 根据 conditionId 查询该市场是否为 Neg Risk（需使用 Neg Risk Exchange 签约）
-     * 用于跟单下单时选择正确的 exchange 合约，避免 invalid signature
+     * 根据 conditionId 查询市场协议版本 ("v1" | "v2")
+     * v2 市场使用 ExchangeV3 (0xe333...) 和 EIP-712 domainVersion="3"
      */
-    suspend fun getNegRiskByConditionId(conditionId: String): Boolean? {
-        if (conditionId.isBlank()) return null
+    suspend fun getMarketVersionByConditionId(conditionId: String): String {
+        if (conditionId.isBlank()) return "v1"
+        marketVersionCache.getIfPresent(conditionId)?.let { return it }
         return try {
-            val gammaApi = retrofitFactory.createGammaApi()
-            val response = gammaApi.listMarkets(conditionIds = listOf(conditionId))
-            if (!response.isSuccessful || response.body().isNullOrEmpty()) return null
-            val marketResponse = response.body()!!.first()
-            val fromEvent = marketResponse.events?.firstOrNull()?.negRisk
-            val fromMarket = marketResponse.negRisk ?: marketResponse.negRiskOther
-            fromEvent ?: fromMarket
+            val clobApi = retrofitFactory.createClobApi()
+            val response = clobApi.getMarket(conditionId)
+            if (response.isSuccessful && response.body() != null) {
+                val body = response.body()!!
+                val version = body.version?.takeIf { it.isNotBlank() }
+                    ?: if (conditionId.startsWith("0x01", ignoreCase = true) || conditionId.startsWith("0x02", ignoreCase = true)) "v2" else "v1"
+                marketVersionCache.put(conditionId, version)
+                body.negRisk?.let { negRiskCache.put(conditionId, it) }
+                body.minimumTickSize?.let { tick ->
+                    val tickStr = java.math.BigDecimal.valueOf(tick).stripTrailingZeros().toPlainString()
+                    body.tokens?.forEach { t ->
+                        t.tokenId?.takeIf { it.isNotBlank() }?.let { tickSizeCache.put(it, tickStr) }
+                    }
+                }
+                version
+            } else {
+                "v1"
+            }
         } catch (e: Exception) {
-            logger.warn("查询市场 negRisk 失败: conditionId=$conditionId, error=${e.message}")
-            null
+            logger.warn("查询 CLOB 市场 version 失败，回退 v1: conditionId=$conditionId, error=${e.message}")
+            "v1"
         }
+    }
+
+    /**
+     * 查询 token 的最小价格步长 (minimum_tick_size)
+     */
+    suspend fun getTickSizeByTokenId(tokenId: String): String {
+        if (tokenId.isBlank()) return "0.01"
+        tickSizeCache.getIfPresent(tokenId)?.let { return it }
+        return try {
+            val clobApi = retrofitFactory.createClobApi()
+            val response = clobApi.getTickSize(tokenId)
+            if (response.isSuccessful && response.body()?.minimumTickSize != null) {
+                val tickStr = java.math.BigDecimal.valueOf(response.body()!!.minimumTickSize!!).stripTrailingZeros().toPlainString()
+                tickSizeCache.put(tokenId, tickStr)
+                tickStr
+            } else {
+                "0.01"
+            }
+        } catch (e: Exception) {
+            logger.warn("查询 tick-size 失败，使用默认 0.01: tokenId=$tokenId, error=${e.message}")
+            "0.01"
+        }
+    }
+
+    /**
+     * 根据 conditionId 查询该市场是否为 Neg Risk（需使用 Neg Risk Exchange 签约）
+     * 优先查缓存和 Gamma，Gamma 为空时回退 CLOB /markets/{conditionId} 和 /neg-risk?token_id=...
+     */
+    suspend fun getNegRiskByConditionId(conditionId: String, tokenId: String? = null): Boolean? {
+        if (conditionId.isBlank() && tokenId.isNullOrBlank()) return null
+        if (conditionId.isNotBlank()) {
+            negRiskCache.getIfPresent(conditionId)?.let { return it }
+        }
+        try {
+            if (conditionId.isNotBlank()) {
+                val gammaApi = retrofitFactory.createGammaApi()
+                val response = gammaApi.listMarkets(conditionIds = listOf(conditionId))
+                if (response.isSuccessful && !response.body().isNullOrEmpty()) {
+                    val marketResponse = response.body()!!.first()
+                    val fromEvent = marketResponse.events?.firstOrNull()?.negRisk
+                    val fromMarket = marketResponse.negRisk ?: marketResponse.negRiskOther
+                    val resolved = fromEvent ?: fromMarket
+                    if (resolved != null) {
+                        negRiskCache.put(conditionId, resolved)
+                        return resolved
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            logger.warn("Gamma 查询 negRisk 失败，尝试 CLOB 回退: conditionId=$conditionId, error=${e.message}")
+        }
+
+        // CLOB 回退 1: /markets/{conditionId}
+        try {
+            if (conditionId.isNotBlank()) {
+                val clobApi = retrofitFactory.createClobApi()
+                val resp = clobApi.getMarket(conditionId)
+                if (resp.isSuccessful && resp.body() != null) {
+                    val body = resp.body()!!
+                    body.version?.takeIf { it.isNotBlank() }?.let { marketVersionCache.put(conditionId, it) }
+                    if (body.negRisk != null) {
+                        negRiskCache.put(conditionId, body.negRisk)
+                        return body.negRisk
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            logger.warn("CLOB /markets 查询 negRisk 失败: conditionId=$conditionId, error=${e.message}")
+        }
+
+        // CLOB 回退 2: /neg-risk?token_id=...
+        if (!tokenId.isNullOrBlank()) {
+            try {
+                val clobApi = retrofitFactory.createClobApi()
+                val resp = clobApi.getNegRisk(tokenId)
+                if (resp.isSuccessful && resp.body() != null) {
+                    val nr = resp.body()!!.negRisk
+                    if (conditionId.isNotBlank()) negRiskCache.put(conditionId, nr)
+                    return nr
+                }
+            } catch (e: Exception) {
+                logger.warn("CLOB /neg-risk 查询失败: tokenId=$tokenId, error=${e.message}")
+            }
+        }
+        return null
     }
 }
 

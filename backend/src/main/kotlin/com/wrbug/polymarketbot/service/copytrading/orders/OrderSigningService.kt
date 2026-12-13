@@ -24,11 +24,23 @@ class OrderSigningService {
     private val logger = LoggerFactory.getLogger(OrderSigningService::class.java)
 
     /**
-     * 根据是否为 Neg Risk 市场返回签约用 exchange 合约地址
+     * 根据是否为 Neg Risk 市场以及市场版本返回签约用 exchange 合约地址
      * @param negRisk true 时使用 Neg Risk CTF Exchange，否则使用标准 CTF Exchange
+     * @param marketVersion CLOB /markets/{conditionId} 返回的 version ("v1" | "v2")
      */
-    fun getExchangeContract(negRisk: Boolean): String {
+    fun getExchangeContract(negRisk: Boolean, marketVersion: String? = null): String {
+        if (marketVersion.equals("v2", ignoreCase = true)) {
+            return EXCHANGE_V3_CONTRACT
+        }
         return if (negRisk) NEG_RISK_EXCHANGE_CONTRACT else EXCHANGE_CONTRACT
+    }
+
+    /**
+     * 根据市场版本返回 EIP-712 Domain version
+     * v2 市场使用 ExchangeV3 (domainVersion = "3")，v1 市场使用 ExchangeV2 (domainVersion = "2")
+     */
+    fun getDomainVersion(marketVersion: String? = null): String {
+        return if (marketVersion.equals("v2", ignoreCase = true)) "3" else "2"
     }
 
     /**
@@ -41,9 +53,10 @@ class OrderSigningService {
         return if (walletTypeEnum == com.wrbug.polymarketbot.enums.WalletType.MAGIC) 1 else 2
     }
 
-    // V2 合约地址
+    // V2 & V3 合约地址
     private val EXCHANGE_CONTRACT = "0xE111180000d2663C0091e4f400237545B87B996B"
     private val NEG_RISK_EXCHANGE_CONTRACT = "0xe2222d279d744050d28e00520010520000310F59"
+    private val EXCHANGE_V3_CONTRACT = "0xe3333700cA9d93003F00f0F71f8515005F6c00Aa"
     private val CHAIN_ID = 137L
     
     // USDC 有 6 位小数
@@ -56,6 +69,40 @@ class OrderSigningService {
         size = 2,
         amount = 4
     )
+
+    private val ROUNDING_CONFIG_MAP = mapOf(
+        "0.1" to RoundConfig(price = 1, size = 2, amount = 3),
+        "0.01" to RoundConfig(price = 2, size = 2, amount = 4),
+        "0.005" to RoundConfig(price = 3, size = 2, amount = 5),
+        "0.0025" to RoundConfig(price = 4, size = 2, amount = 6),
+        "0.001" to RoundConfig(price = 3, size = 2, amount = 5),
+        "0.0001" to RoundConfig(price = 4, size = 2, amount = 6)
+    )
+
+    fun getRoundConfigForTickSize(tickSize: String?): RoundConfig {
+        val normalized = tickSize?.trim()?.let {
+            try {
+                BigDecimal(it).stripTrailingZeros().toPlainString()
+            } catch (_: Exception) {
+                it
+            }
+        }
+        return ROUNDING_CONFIG_MAP[normalized] ?: DEFAULT_ROUND_CONFIG
+    }
+
+    fun roundPriceToTickSize(price: BigDecimal, tickSize: String? = null): BigDecimal {
+        val roundConfig = getRoundConfigForTickSize(tickSize)
+        val tick = try {
+            tickSize?.trim()?.toSafeBigDecimal()?.takeIf { it > BigDecimal.ZERO && it < BigDecimal("0.5") } ?: MIN_PRICE
+        } catch (_: Exception) {
+            MIN_PRICE
+        }
+        val maxPrice = BigDecimal.ONE.subtract(tick)
+        var rounded = roundNormal(price, roundConfig.price)
+        if (rounded > maxPrice) rounded = maxPrice
+        if (rounded < tick) rounded = tick
+        return rounded
+    }
 
     // 价格有效范围（Polymarket API 要求）
     private val MIN_PRICE = BigDecimal("0.01")
@@ -93,23 +140,19 @@ class OrderSigningService {
         side: String,
         size: String,
         price: String,
-        roundConfig: RoundConfig = DEFAULT_ROUND_CONFIG
+        roundConfig: RoundConfig = DEFAULT_ROUND_CONFIG,
+        tickSize: String? = null
     ): OrderAmounts {
         val sizeDecimal = size.toSafeBigDecimal()
         val priceDecimal = price.toSafeBigDecimal()
 
-        // 对价格进行 roundNormal 处理（与 clob-client 保持一致）
-        var rawPrice = roundNormal(priceDecimal, roundConfig.price)
-
-        // 验证价格范围，如果超出则调整到最接近的有效值
-        // Polymarket API 要求: 0.01 <= price <= 0.99
-        if (rawPrice > MAX_PRICE) {
-            logger.warn("价格超出最大限制，已调整: $priceDecimal -> $MAX_PRICE")
-            rawPrice = MAX_PRICE
-        } else if (rawPrice < MIN_PRICE) {
-            logger.warn("价格低于最小限制，已调整: $priceDecimal -> $MIN_PRICE")
-            rawPrice = MIN_PRICE
-        }
+        // 对价格进行 roundNormal 处理并按 tickSize 限制上下界（与 clob-client-v2 保持一致）
+        var rawPrice = roundPriceToTickSize(priceDecimal, tickSize ?: when (roundConfig.price) {
+            1 -> "0.1"
+            3 -> "0.001"
+            4 -> "0.0001"
+            else -> DEFAULT_TICK_SIZE
+        })
 
         if (side.uppercase() == "BUY") {
             // BUY: makerAmount = price * size (USDC), takerAmount = size (shares)
@@ -175,7 +218,9 @@ class OrderSigningService {
         price: String,
         size: String,
         signatureType: Int = 2,
-        exchangeContract: String? = null
+        exchangeContract: String? = null,
+        domainVersion: String = "2",
+        tickSize: String? = null
     ): SignedOrderObject {
         try {
             // 1. 从私钥获取签名地址
@@ -184,8 +229,9 @@ class OrderSigningService {
             val credentials = Credentials.create(privateKeyBigInt.toString(16))
             val signerAddress = credentials.address.lowercase()
 
-            // 2. 计算订单金额
-            val amounts = calculateOrderAmounts(side, size, price)
+            // 2. 计算订单金额（按 tickSize 对应的 RoundConfig）
+            val roundConfig = getRoundConfigForTickSize(tickSize)
+            val amounts = calculateOrderAmounts(side, size, price, roundConfig, tickSize)
 
             // 3. 生成 salt 和 timestamp（V2: timestamp 替代 nonce 保证唯一性）
             val salt = generateSalt()
@@ -212,6 +258,7 @@ class OrderSigningService {
             val signature = signOrder(
                 privateKey = privateKey,
                 exchangeContract = contract,
+                domainVersion = domainVersion,
                 chainId = CHAIN_ID,
                 salt = salt,
                 maker = makerAddressLower,
@@ -255,6 +302,7 @@ class OrderSigningService {
     private fun signOrder(
         privateKey: String,
         exchangeContract: String,
+        domainVersion: String,
         chainId: Long,
         salt: Long,
         maker: String,
@@ -276,7 +324,8 @@ class OrderSigningService {
 
             val domainSeparator = com.wrbug.polymarketbot.util.Eip712Encoder.encodeExchangeDomain(
                 chainId = chainId,
-                verifyingContract = exchangeContract.lowercase()
+                verifyingContract = exchangeContract.lowercase(),
+                version = domainVersion
             )
 
             val orderHash = com.wrbug.polymarketbot.util.Eip712Encoder.encodeExchangeOrder(

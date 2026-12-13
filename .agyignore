@@ -1,0 +1,9 @@
+VERSIONS_ARCHIVE/
+backups/
+*.jsonl
+*.log
+*.bak
+__pycache__/
+.venv/
+node_modules/
+.env

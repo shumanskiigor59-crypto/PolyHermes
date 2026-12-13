@@ -373,7 +373,8 @@ class AccountService(
         "CTF_CONTRACT" to "0x4D97DCd97eC945f40cF65F87097ACe5EA0476045",           // Conditional Tokens
         "CTF_EXCHANGE" to "0xE111180000d2663C0091e4f400237545B87B996B",             // 普通市场交易所
         "NEG_RISK_EXCHANGE" to "0xe2222d279d744050d28e00520010520000310F59",         // 负风险市场交易所
-        "NEG_RISK_ADAPTER" to "0xd91E80cF2E7be2e162c6513ceD06f1dD0dA35296"          // 负风险适配器（非 WCOL 地址）
+        "NEG_RISK_ADAPTER" to "0xd91E80cF2E7be2e162c6513ceD06f1dD0dA35296",          // 负风险适配器（非 WCOL 地址）
+        "EXCHANGE_V3" to "0xe3333700cA9d93003F00f0F71f8515005F6c00Aa"               // Protocol V2 ExchangeV3
     )
 
     /** USDC 精度（6 位小数） */
@@ -1253,16 +1254,26 @@ class AccountService(
             // 7. 解密私钥
             val decryptedPrivateKey = decryptPrivateKey(account)
 
-            // 11. 创建并签名订单（使用计算后的卖出数量，按账户钱包类型使用对应 signatureType）
+            // 11. 创建并签名订单（使用计算后的卖出数量，按账户钱包类型与市场协议版本签约）
+            val marketVersion = marketService.getMarketVersionByConditionId(request.marketId)
+            val negRisk = marketService.getNegRiskByConditionId(request.marketId, tokenId) == true
+            val exchangeContract = orderSigningService.getExchangeContract(negRisk, marketVersion)
+            val domainVersion = orderSigningService.getDomainVersion(marketVersion)
+            val tickSize = marketService.getTickSizeByTokenId(tokenId)
+            val roundedSellPrice = orderSigningService.roundPriceToTickSize(sellPrice.toSafeBigDecimal(), tickSize).toPlainString()
+
             val signedOrder = try {
                 orderSigningService.createAndSignOrder(
                     privateKey = decryptedPrivateKey,
                     makerAddress = account.proxyAddress,  // 使用代理地址作为 maker
                     tokenId = tokenId,
                     side = "SELL",
-                    price = sellPrice,
+                    price = roundedSellPrice,
                     size = sellQuantity.toPlainString(),  // 使用计算后的卖出数量
-                    signatureType = orderSigningService.getSignatureTypeForWalletType(account.walletType)
+                    signatureType = orderSigningService.getSignatureTypeForWalletType(account.walletType),
+                    exchangeContract = exchangeContract,
+                    domainVersion = domainVersion,
+                    tickSize = tickSize
                 )
             } catch (e: Exception) {
                 logger.error("创建并签名订单失败", e)

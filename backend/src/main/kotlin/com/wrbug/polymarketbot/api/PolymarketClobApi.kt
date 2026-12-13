@@ -169,6 +169,30 @@ interface PolymarketClobApi {
      */
     @GET("/time")
     suspend fun getServerTime(): Response<ResponseBody>
+
+    /**
+     * 获取市场详情（含 version: v1/v2, neg_risk, minimum_tick_size, tokens）
+     */
+    @GET("/markets/{conditionId}")
+    suspend fun getMarket(
+        @Path("conditionId") conditionId: String
+    ): Response<ClobMarketResponse>
+
+    /**
+     * 查询 token 是否为 Neg Risk 市场
+     */
+    @GET("/neg-risk")
+    suspend fun getNegRisk(
+        @Query("token_id") tokenId: String
+    ): Response<NegRiskResponse>
+
+    /**
+     * 查询 token 最小价格步长
+     */
+    @GET("/tick-size")
+    suspend fun getTickSize(
+        @Query("token_id") tokenId: String
+    ): Response<TickSizeResponse>
 }
 
 // 请求和响应数据类
@@ -379,5 +403,32 @@ data class LatestPriceResponse(
     val tokenId: String,
     val bestBid: String?,  // 最高买入价
     val bestAsk: String?   // 最低卖出价
+)
+
+data class ClobMarketResponse(
+    @SerializedName("condition_id")
+    val conditionId: String? = null,
+    val version: String? = null,
+    @SerializedName("neg_risk")
+    val negRisk: Boolean? = null,
+    @SerializedName("minimum_tick_size")
+    val minimumTickSize: Double? = null,
+    val tokens: List<ClobMarketToken>? = null
+)
+
+data class ClobMarketToken(
+    @SerializedName("token_id")
+    val tokenId: String? = null,
+    val outcome: String? = null
+)
+
+data class NegRiskResponse(
+    @SerializedName("neg_risk")
+    val negRisk: Boolean = false
+)
+
+data class TickSizeResponse(
+    @SerializedName("minimum_tick_size")
+    val minimumTickSize: Double? = null
 )
 

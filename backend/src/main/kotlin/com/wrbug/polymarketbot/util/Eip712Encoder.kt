@@ -172,7 +172,8 @@ object Eip712Encoder {
      */
     fun encodeExchangeDomain(
         chainId: Long,
-        verifyingContract: String
+        verifyingContract: String,
+        version: String = "2"
     ): ByteArray {
         val domainTypeHash = encodeType(
             "EIP712Domain",
@@ -185,7 +186,7 @@ object Eip712Encoder {
         )
 
         val nameHash = encodeString("Polymarket CTF Exchange")
-        val versionHash = encodeString("2")
+        val versionHash = encodeString(version)
         val chainIdBytes = encodeUint256(BigInteger.valueOf(chainId))
         val contractBytes = encodeAddress(verifyingContract)
         

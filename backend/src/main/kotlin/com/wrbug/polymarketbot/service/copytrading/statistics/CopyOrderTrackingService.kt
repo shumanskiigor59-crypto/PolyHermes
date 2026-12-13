@@ -505,9 +505,11 @@ open class CopyOrderTrackingService(
                         delay(copyTrading.delaySeconds * 1000L)  // 转换为毫秒
                     }
 
-                    // 计算价格（应用价格容忍度）
-                    val buyPrice = calculateAdjustedPrice(trade.price.toSafeBigDecimal(), copyTrading, isBuy = true)
-                    logger.debug("计算价格结果：$buyPrice")
+                    // 计算价格（应用价格容忍度并按市场 tick_size 对齐）
+                    val tickSize = marketService.getTickSizeByTokenId(tokenId)
+                    val rawBuyPrice = calculateAdjustedPrice(trade.price.toSafeBigDecimal(), copyTrading, isBuy = true)
+                    val buyPrice = orderSigningService.roundPriceToTickSize(rawBuyPrice, tickSize)
+                    logger.debug("计算价格结果：raw=$rawBuyPrice, rounded=$buyPrice (tickSize=$tickSize)")
                     // 在创建订单前，检查订单簿中是否有可匹配的订单（避免 FAK 订单失败）
                     // 如果过滤检查时已经获取了订单簿，直接使用；否则重新获取
                     val orderbookForCheck = orderbook ?: run {
@@ -562,12 +564,14 @@ open class CopyOrderTrackingService(
                     // 解密私钥
                     val decryptedPrivateKey = decryptPrivateKey(account)
 
-                    logger.info("准备创建买入订单: copyTradingId=${copyTrading.id}, tradeId=${trade.id}, leaderPrice=${trade.price}, tolerance=${copyTrading.priceTolerance}, calculatedPrice=$buyPrice, quantity=$finalBuyQuantity")
+                    logger.info("准备创建买入订单: copyTradingId=${copyTrading.id}, tradeId=${trade.id}, leaderPrice=${trade.price}, tolerance=${copyTrading.priceTolerance}, calculatedPrice=$buyPrice, quantity=$finalBuyQuantity, tickSize=$tickSize")
 
-                    // Neg Risk 市场需用 Neg Risk Exchange 签约，否则服务端返回 invalid signature
-                    val negRisk = marketService.getNegRiskByConditionId(effectiveMarketId) == true
-                    val exchangeContract = orderSigningService.getExchangeContract(negRisk)
-                    if (negRisk) logger.debug("市场为 Neg Risk，使用 Neg Risk Exchange 签约: conditionId=$effectiveMarketId")
+                    // Protocol V2 (v2) 使用 ExchangeV3 + domainVersion="3"；v1 使用 ExchangeV2/NegRiskExchangeV2 + domainVersion="2"
+                    val marketVersion = marketService.getMarketVersionByConditionId(effectiveMarketId)
+                    val negRisk = marketService.getNegRiskByConditionId(effectiveMarketId, tokenId) == true
+                    val exchangeContract = orderSigningService.getExchangeContract(negRisk, marketVersion)
+                    val domainVersion = orderSigningService.getDomainVersion(marketVersion)
+                    logger.debug("订单签约参数: conditionId=$effectiveMarketId, version=$marketVersion, negRisk=$negRisk, exchange=$exchangeContract, domainVersion=$domainVersion")
 
                     // 调用API创建订单（带重试机制）
                     // 重试策略：最多重试 MAX_RETRY_ATTEMPTS 次，每次重试前等待 RETRY_DELAY_MS 毫秒
@@ -578,9 +582,11 @@ open class CopyOrderTrackingService(
                         makerAddress = account.proxyAddress,
                         walletAddress = account.walletAddress,
                         exchangeContract = exchangeContract,
+                        domainVersion = domainVersion,
+                        tickSize = tickSize,
                         tokenId = tokenId,
                         side = "BUY",
-                        price = buyPrice.toString(),
+                        price = buyPrice.toPlainString(),
                         size = finalBuyQuantity.toString(),
                         owner = account.apiKey,
                         copyTradingId = copyTrading.id!!,
@@ -610,13 +616,16 @@ open class CopyOrderTrackingService(
                                         java.util.Locale("zh", "CN")  // 默认简体中文
                                     }
 
+                                    val resolvedOutcome = trade.outcome?.takeIf { it.isNotBlank() }
+                                        ?: marketService.getMarketInfoByTokenId(tokenId)?.outcome
+
                                     telegramNotificationService?.sendOrderFailureNotification(
                                         marketTitle = marketTitle,
                                         marketId = effectiveMarketId,
                                         marketSlug = marketSlug,
                                         side = "BUY",
-                                        outcome = null,  // 失败时可能没有 outcome
-                                        price = buyPrice.toString(),
+                                        outcome = resolvedOutcome,
+                                        price = buyPrice.toPlainString(),
                                         size = finalBuyQuantity.toString(),
                                         errorMessage = exception?.message.orEmpty(),  // 只传递后端返回的 msg
                                         accountName = account.accountName,
@@ -1008,10 +1017,14 @@ open class CopyOrderTrackingService(
         // 8. 解密私钥（在方法开始时解密一次，后续复用）
         val decryptedPrivateKey = decryptPrivateKey(account)
 
-        // 9. Neg Risk 市场需用 Neg Risk Exchange 签约
-        val negRiskSell = marketService.getNegRiskByConditionId(leaderSellTrade.market) == true
-        val exchangeContractSell = orderSigningService.getExchangeContract(negRiskSell)
-        if (negRiskSell) logger.debug("卖出市场为 Neg Risk，使用 Neg Risk Exchange 签约: conditionId=${leaderSellTrade.market}")
+        // 9. 确定市场协议版本、Neg Risk、tickSize 与签约参数
+        val tickSizeSell = marketService.getTickSizeByTokenId(tokenId)
+        val roundedSellPrice = orderSigningService.roundPriceToTickSize(sellPrice, tickSizeSell)
+        val marketVersionSell = marketService.getMarketVersionByConditionId(leaderSellTrade.market)
+        val negRiskSell = marketService.getNegRiskByConditionId(leaderSellTrade.market, tokenId) == true
+        val exchangeContractSell = orderSigningService.getExchangeContract(negRiskSell, marketVersionSell)
+        val domainVersionSell = orderSigningService.getDomainVersion(marketVersionSell)
+        logger.debug("卖出签约参数: conditionId=${leaderSellTrade.market}, version=$marketVersionSell, negRisk=$negRiskSell, exchange=$exchangeContractSell, domainVersion=$domainVersionSell, tickSize=$tickSizeSell")
 
         // 10. 创建并签名卖出订单（按账户钱包类型使用对应 signatureType）
         val signedOrder = try {
@@ -1020,10 +1033,12 @@ open class CopyOrderTrackingService(
                 makerAddress = account.proxyAddress,
                 tokenId = tokenId,
                 side = "SELL",
-                price = sellPrice.toString(),
+                price = roundedSellPrice.toPlainString(),
                 size = totalMatched.toString(),
                 signatureType = orderSigningService.getSignatureTypeForWalletType(account.walletType),
-                exchangeContract = exchangeContractSell
+                exchangeContract = exchangeContractSell,
+                domainVersion = domainVersionSell,
+                tickSize = tickSizeSell
             )
         } catch (e: Exception) {
             logger.error("创建并签名卖出订单失败: copyTradingId=${copyTrading.id}, tradeId=${leaderSellTrade.id}", e)
@@ -1164,6 +1179,8 @@ open class CopyOrderTrackingService(
         makerAddress: String,
         walletAddress: String,
         exchangeContract: String,
+        domainVersion: String = "2",
+        tickSize: String? = null,
         tokenId: String,
         side: String,
         price: String,
@@ -1187,7 +1204,9 @@ open class CopyOrderTrackingService(
                     price = price,
                     size = size,
                     signatureType = signatureType,
-                    exchangeContract = exchangeContract
+                    exchangeContract = exchangeContract,
+                    domainVersion = domainVersion,
+                    tickSize = tickSize
                 )
 
                 // 校验 signer 与账户 walletAddress 一致，否则服务端会返回 invalid signature（POLY_ADDRESS 与 order.signer 需一致）
@@ -1517,24 +1536,36 @@ open class CopyOrderTrackingService(
                 return fallbackPrice
             }
 
-            // 3. 如果订单已成交，通过 associateTrades 获取交易记录
+            // 3. 如果订单已成交，优先通过 associateTrades 获取；NEX (Dec 14) 弃用 associate_trades 时回退到 getTrades(market, asset_id, maker_address)
             val associateTrades = order.associateTrades
-            if (associateTrades.isNullOrEmpty()) {
-                logger.debug("订单无关联交易记录，使用下单价格: orderId=$orderId")
-                return fallbackPrice
+            val trades = mutableListOf<TradeResponse>()
+            if (!associateTrades.isNullOrEmpty()) {
+                for (tradeId in associateTrades) {
+                    try {
+                        val tradesResponse = clobApi.getTrades(id = tradeId)
+                        if (tradesResponse.isSuccessful && tradesResponse.body() != null) {
+                            trades.addAll(tradesResponse.body()!!.data)
+                        }
+                    } catch (e: Exception) {
+                        logger.warn("查询交易记录失败: tradeId=$tradeId, error=${e.message}")
+                    }
+                }
             }
 
-            // 4. 查询所有关联的交易记录
-            val trades = mutableListOf<TradeResponse>()
-            for (tradeId in associateTrades) {
+            if (trades.isEmpty()) {
                 try {
-                    val tradesResponse = clobApi.getTrades(id = tradeId)
+                    val tradesResponse = clobApi.getTrades(
+                        maker_address = order.makerAddress,
+                        market = order.market,
+                        asset_id = order.assetId
+                    )
                     if (tradesResponse.isSuccessful && tradesResponse.body() != null) {
-                        val tradesData = tradesResponse.body()!!.data
-                        trades.addAll(tradesData)
+                        val recentTrades = tradesResponse.body()!!.data
+                            .filter { it.side.equals(order.side, ignoreCase = true) }
+                        trades.addAll(recentTrades)
                     }
                 } catch (e: Exception) {
-                    logger.warn("查询交易记录失败: tradeId=$tradeId, error=${e.message}")
+                    logger.warn("NEX 回退查询交易记录失败: orderId=$orderId, error=${e.message}")
                 }
             }
 
