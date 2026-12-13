@@ -23,6 +23,7 @@ import com.wrbug.polymarketbot.service.common.MarketService
 import com.wrbug.polymarketbot.service.common.PolymarketClobService
 import com.wrbug.polymarketbot.service.system.TelegramNotificationService
 import com.wrbug.polymarketbot.util.CryptoUtils
+import org.springframework.beans.factory.annotation.Value
 import org.springframework.context.ApplicationContext
 import org.springframework.context.ApplicationContextAware
 import org.springframework.stereotype.Service
@@ -52,10 +53,12 @@ open class CopyOrderTrackingService(
     private val retrofitFactory: RetrofitFactory,
     private val cryptoUtils: CryptoUtils,
     private val marketService: MarketService,  // 市场信息服务
-    private val telegramNotificationService: TelegramNotificationService? = null  // 可选，避免循环依赖
+    private val telegramNotificationService: TelegramNotificationService? = null,  // 可选，避免循环依赖
+    @Value("\${copy.trading.anti-slice-cooldown-seconds:0}") private val antiSliceCooldownSeconds: Long = 0L
 ) : ApplicationContextAware {
 
     private val logger = LoggerFactory.getLogger(CopyOrderTrackingService::class.java)
+    private val antiSliceCooldownMap = ConcurrentHashMap<String, Long>()
 
     // 协程作用域（用于异步发送通知）
     private val notificationScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
@@ -537,6 +540,24 @@ open class CopyOrderTrackingService(
                             logger.info("调整后的买入价格 ($buyPrice) 低于最佳卖单价格 ($bestAsk)，无法匹配，跳过创建订单: copyTradingId=${copyTrading.id}, tradeId=${trade.id}, leaderPrice=${trade.price}, tolerance=${copyTrading.priceTolerance}")
                             continue
                         }
+                    }
+
+                    // Polymarket 最小下单数量保护 (< 5 shares)
+                    if (finalBuyQuantity.lt(BigDecimal("5"))) {
+                        logger.info("min_shares_lt_5: 买入数量不足 5 股，跳过下单: copyTradingId=${copyTrading.id}, marketId=$effectiveMarketId, quantity=$finalBuyQuantity")
+                        continue
+                    }
+
+                    // 可选反分片冷却（默认 0 秒关闭，可通过 COPY_TRADING_ANTI_SLICE_COOLDOWN_SECONDS 开启）
+                    if (antiSliceCooldownSeconds > 0) {
+                        val cooldownKey = "${account.id}_${effectiveMarketId}_${effectiveOutcomeIndex ?: 0}_BUY"
+                        val nowMs = System.currentTimeMillis()
+                        val lastBuyMs = antiSliceCooldownMap[cooldownKey]
+                        if (lastBuyMs != null && (nowMs - lastBuyMs) < antiSliceCooldownSeconds * 1000L) {
+                            logger.info("反分片冷却跳过买入: copyTradingId=${copyTrading.id}, marketId=$effectiveMarketId, cooldown=${antiSliceCooldownSeconds}s")
+                            continue
+                        }
+                        antiSliceCooldownMap[cooldownKey] = nowMs
                     }
 
                     // 解密 API 凭证
@@ -1238,12 +1259,22 @@ open class CopyOrderTrackingService(
                     val errorMsg = "code=${orderResponse.code()}, errorBody=${errorBody ?: "null"}"
                     lastError = Exception(errorMsg)
 
+                    val isMaintenanceWindow = errorBody?.contains("post-only", ignoreCase = true) == true ||
+                        errorBody?.contains("post_only", ignoreCase = true) == true ||
+                        errorBody?.contains("close-only", ignoreCase = true) == true ||
+                        errorBody?.contains("close_only", ignoreCase = true) == true
+                    if (isMaintenanceWindow) {
+                        logger.warn("NEX 维护窗口 (post-only/close-only)，跳过本次下单: copyTradingId=$copyTradingId, tradeId=$tradeId, $errorMsg")
+                        return Result.failure(lastError)
+                    }
+
                     // 记录错误日志
                     logger.error("创建订单失败 (尝试 $attempt/$MAX_RETRY_ATTEMPTS): copyTradingId=$copyTradingId, tradeId=$tradeId, $errorMsg")
 
-                    // 如果不是最后一次尝试，等待后重试
+                    // 如果不是最后一次尝试，等待后重试（429/5xx 使用更长退避）
                     if (attempt < MAX_RETRY_ATTEMPTS) {
-                        delay(RETRY_DELAY_MS)
+                        val backoffMs = if (orderResponse.code() == 429 || orderResponse.code() >= 500) 1500L else RETRY_DELAY_MS
+                        delay(backoffMs)
                         continue
                     }
                     return Result.failure(lastError)

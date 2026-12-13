@@ -22,6 +22,7 @@ import com.wrbug.polymarketbot.service.system.SystemConfigService
 import com.wrbug.polymarketbot.service.system.RelayClientService
 import com.wrbug.polymarketbot.service.system.TelegramNotificationService
 import com.wrbug.polymarketbot.service.common.MarketPriceService
+import com.wrbug.polymarketbot.service.common.MarketService
 import org.springframework.stereotype.Service
 import java.math.BigDecimal
 import java.util.concurrent.ConcurrentHashMap
@@ -45,7 +46,8 @@ class PositionCheckService(
     private val telegramNotificationService: TelegramNotificationService?,
     private val accountRepository: AccountRepository,
     private val messageSource: MessageSource,
-    private val marketPriceService: MarketPriceService
+    private val marketPriceService: MarketPriceService,
+    private val marketService: MarketService
 ) {
     
     private val logger = LoggerFactory.getLogger(PositionCheckService::class.java)
@@ -406,7 +408,7 @@ class PositionCheckService(
                 val copyTradings = copyTradingRepository.findByAccountId(accountId)
                     .filter { it.enabled }
                 
-                // 过滤掉已经处理过的仓位（去重，避免重复赎回）
+                // 过滤掉已经处理过的仓位，以及 Protocol V2 (version == "v2") 仓位（当前 Relayer 仅支持 V1 ConditionalTokens 赎回）
                 val now = System.currentTimeMillis()
                 val positionsToRedeem = positions.filter { position ->
                     val positionKey = "${accountId}_${position.marketId}_${position.outcomeIndex ?: 0}"
@@ -416,7 +418,14 @@ class PositionCheckService(
                         logger.debug("跳过已处理的赎回仓位: $positionKey (上次处理时间: ${lastProcessed})")
                         false
                     } else {
-                        true
+                        val version = marketService.getMarketVersionByConditionId(position.marketId)
+                        if (version.equals("v2", ignoreCase = true)) {
+                            logger.info("跳过 Protocol V2 (version=v2) 仓位自动赎回（需通过 Polymarket UI / PositionManager 赎回）: accountId=$accountId, marketId=${position.marketId}")
+                            processedRedeemablePositions[positionKey] = now
+                            false
+                        } else {
+                            true
+                        }
                     }
                 }
                 

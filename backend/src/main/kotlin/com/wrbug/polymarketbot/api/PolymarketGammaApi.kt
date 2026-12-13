@@ -109,6 +109,7 @@ data class MarketResponse(
     // 以下字段可能存在于响应中，但不在标准文档中
     val clobTokenIds: String? = null,  // CLOB token IDs（可能是 JSON 字符串或数组）
     val clob_token_ids: String? = null,  // 下划线格式（兼容不同 API 版本）
+    val positionIds: List<String>? = null,  // Protocol V2 PositionManager IDs
     val negRisk: Boolean? = null,       // 事件级 neg risk（部分 API 直接返回在 market）
     val negRiskOther: Boolean? = null  // Market 级 neg risk 标记
 )

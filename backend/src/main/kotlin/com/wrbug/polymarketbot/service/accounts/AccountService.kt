@@ -803,7 +803,7 @@ class AccountService(
                     } else {
                         break
                     }
-                } while (nextCursor != null && nextCursor.isNotEmpty())
+                } while (!nextCursor.isNullOrEmpty() && nextCursor != "LTE=")
 
                 Result.success(totalActiveOrders)
             } catch (e: Exception) {
@@ -835,7 +835,7 @@ class AccountService(
                     } else {
                         break
                     }
-                } while (nextCursor != null && nextCursor.isNotEmpty())
+                } while (!nextCursor.isNullOrEmpty() && nextCursor != "LTE=")
 
                 // 注意：Polymarket API 的 getTrades 接口只支持查询 maker_address，
                 // 如果需要查询作为 taker 的交易，可能需要使用其他接口或查询方式

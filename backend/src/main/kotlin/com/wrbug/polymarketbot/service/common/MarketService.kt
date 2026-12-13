@@ -241,7 +241,8 @@ class MarketService(
             val market = response.body()!!.first()
             val conditionId = market.conditionId ?: return null
             val clobTokenIdsRaw = market.clobTokenIds ?: market.clob_token_ids
-            val clobTokenIds = (clobTokenIdsRaw ?: "").parseStringArray()
+            val parsedClobIds = (clobTokenIdsRaw ?: "").parseStringArray()
+            val clobTokenIds = if (parsedClobIds.isNotEmpty()) parsedClobIds else market.positionIds.orEmpty()
             val outcomeIndex = clobTokenIds.indexOfFirst { it.equals(tokenId, ignoreCase = true) }.takeIf { it >= 0 }
                 ?: return null
             val outcomes = market.outcomes.parseStringArray()
