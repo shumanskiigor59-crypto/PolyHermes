@@ -19,7 +19,8 @@ class NexReadinessTest {
     @Test
     fun `getActiveOrders rejects asset_id without market per NEX Dec 14 rules`() = runBlocking {
         val clobApi = Mockito.mock(PolymarketClobApi::class.java)
-        val service = PolymarketClobService(clobApi)
+        val retrofitFactory = Mockito.mock(RetrofitFactory::class.java)
+        val service = PolymarketClobService(clobApi, retrofitFactory)
 
         val result = service.getActiveOrders(asset_id = "12345", market = null)
         assertTrue(result.isFailure)
@@ -70,3 +71,4 @@ class NexReadinessTest {
         assertEquals("Manta FC", info.outcome)
     }
 }
+
