@@ -286,7 +286,7 @@ class MarketService(
         if (conditionId.isBlank()) return "v1"
         marketVersionCache.getIfPresent(conditionId)?.let { return it }
         return try {
-            val clobApi = retrofitFactory.createClobApi()
+            val clobApi = retrofitFactory.createClobApiWithoutAuth()
             val response = clobApi.getMarket(conditionId)
             if (response.isSuccessful && response.body() != null) {
                 val body = response.body()!!
@@ -317,7 +317,7 @@ class MarketService(
         if (tokenId.isBlank()) return "0.01"
         tickSizeCache.getIfPresent(tokenId)?.let { return it }
         return try {
-            val clobApi = retrofitFactory.createClobApi()
+            val clobApi = retrofitFactory.createClobApiWithoutAuth()
             val response = clobApi.getTickSize(tokenId)
             if (response.isSuccessful && response.body()?.minimumTickSize != null) {
                 val tickStr = java.math.BigDecimal.valueOf(response.body()!!.minimumTickSize!!).stripTrailingZeros().toPlainString()
@@ -363,7 +363,7 @@ class MarketService(
         // CLOB 回退 1: /markets/{conditionId}
         try {
             if (conditionId.isNotBlank()) {
-                val clobApi = retrofitFactory.createClobApi()
+                val clobApi = retrofitFactory.createClobApiWithoutAuth()
                 val resp = clobApi.getMarket(conditionId)
                 if (resp.isSuccessful && resp.body() != null) {
                     val body = resp.body()!!
@@ -381,7 +381,7 @@ class MarketService(
         // CLOB 回退 2: /neg-risk?token_id=...
         if (!tokenId.isNullOrBlank()) {
             try {
-                val clobApi = retrofitFactory.createClobApi()
+                val clobApi = retrofitFactory.createClobApiWithoutAuth()
                 val resp = clobApi.getNegRisk(tokenId)
                 if (resp.isSuccessful && resp.body() != null) {
                     val nr = resp.body()!!.negRisk
