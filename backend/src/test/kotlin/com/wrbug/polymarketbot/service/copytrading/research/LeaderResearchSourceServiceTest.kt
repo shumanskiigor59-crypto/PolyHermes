@@ -1,6 +1,7 @@
 package com.wrbug.polymarketbot.service.copytrading.research
 
 import com.google.gson.Gson
+import com.wrbug.polymarketbot.api.DataApiV2ListResponse
 import com.wrbug.polymarketbot.api.PolymarketDataApi
 import com.wrbug.polymarketbot.api.UserActivityResponse
 import com.wrbug.polymarketbot.entity.Leader
@@ -163,7 +164,7 @@ class LeaderResearchSourceServiceTest {
                         sortDirection = Mockito.anyString(),
                         side = Mockito.isNull()
                     )
-                ).thenReturn(Response.success(emptyList<UserActivityResponse>()))
+                ).thenReturn(Response.success(DataApiV2ListResponse(data = emptyList<UserActivityResponse>())))
             } else {
                 Mockito.`when`(
                     dataApi.getUserActivity(
